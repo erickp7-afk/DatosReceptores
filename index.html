@@ -1,0 +1,155 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Extractor EP Soluciones</title>
+    <style>
+        body { font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif; padding: 20px; background-color: #f0f2f5; }
+        .container { max-width: 700px; margin: 0 auto; background: white; padding: 30px; border-radius: 10px; box-shadow: 0 4px 10px rgba(0,0,0,0.1); }
+        .logo { display: block; margin: 0 auto 20px; max-width: 180px; }
+        h1 { color: #333; text-align: center; font-size: 24px; margin-bottom: 10px; }
+        p { text-align: center; color: #666; }
+        
+        .upload-area { border: 2px dashed #ccc; padding: 30px; text-align: center; margin: 20px 0; border-radius: 8px; background: #fafafa; }
+        input[type="file"] { display: block; margin: 0 auto; }
+        
+        button { background-color: #d32f2f; /* Rojo parecido a tu logo */ color: white; border: none; padding: 12px 25px; border-radius: 6px; cursor: pointer; font-size: 16px; width: 100%; font-weight: bold; transition: background 0.3s; }
+        button:hover { background-color: #b71c1c; }
+        button:disabled { background-color: #ccc; cursor: not-allowed; }
+        
+        #status { margin-top: 20px; text-align: center; font-weight: bold; }
+        .success { color: #28a745; }
+        .error { color: #dc3545; }
+
+        pre { background: #333; color: #0f0; padding: 15px; border-radius: 5px; overflow-x: auto; font-size: 12px; text-align: left; margin-top: 20px; }
+    </style>
+    
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/2.16.105/pdf.min.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js"></script>
+</head>
+<body>
+
+<div class="container">
+    <img src="logo.png" alt="Logo EP Soluciones" class="logo">
+    
+    <h1>Extractor de Datos Fiscales</h1>
+    <p>Sube tu documento PDF para extraer "Nit Receptor" y "Nombre Receptor".</p>
+    
+    <div class="upload-area">
+        <input type="file" id="fileInput" accept=".pdf" />
+    </div>
+
+    <button id="processBtn" onclick="procesarPDF()" disabled>Generar Excel</button>
+    
+    <div id="status"></div>
+    
+    <div id="debugArea" style="display:none;">
+        <p style="color: #333; font-weight: bold;">Vista previa del texto detectado:</p>
+        <pre id="previewText"></pre>
+    </div>
+</div>
+
+<script>
+    pdfjsLib.GlobalWorkerOptions.workerSrc = 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/2.16.105/pdf.worker.min.js';
+
+    const fileInput = document.getElementById('fileInput');
+    const processBtn = document.getElementById('processBtn');
+    const statusDiv = document.getElementById('status');
+    const debugArea = document.getElementById('debugArea');
+    const previewText = document.getElementById('previewText');
+
+    fileInput.addEventListener('change', () => {
+        if (fileInput.files.length > 0) {
+            processBtn.disabled = false;
+            statusDiv.className = ''; 
+            statusDiv.textContent = "Archivo cargado. Listo para procesar.";
+        }
+    });
+
+    async function procesarPDF() {
+        const file = fileInput.files[0];
+        if (!file) return;
+
+        statusDiv.textContent = "Analizando documento...";
+        statusDiv.className = '';
+        processBtn.disabled = true;
+
+        try {
+            const arrayBuffer = await file.arrayBuffer();
+            const pdf = await pdfjsLib.getDocument(arrayBuffer).promise;
+            
+            let extractedData = [];
+            let fullTextDebug = "";
+
+            for (let i = 1; i <= pdf.numPages; i++) {
+                const page = await pdf.getPage(i);
+                const textContent = await page.getTextContent();
+                
+                // Unimos el texto con espacios dobles para evitar que se peguen palabras
+                const pageText = textContent.items.map(item => item.str).join('  ');
+                fullTextDebug += `--- Pág ${i} ---\n` + pageText + "\n\n";
+
+                // --- NUEVA LÓGICA DE EXTRACCIÓN (CORREGIDA) ---
+                
+                // 1. Busca "Nit Receptor" seguido opcionalmente de : y captura números/guiones
+                const nitRegex = /nit\s+receptor\s*[:.]?\s*([\d\-]+)/i;
+                
+                // 2. Busca "Nombre Receptor" seguido opcionalmente de : y captura letras y espacios
+                // Se detiene si encuentra doble espacio o caracteres raros para no agarrar todo el párrafo
+                const nombreRegex = /nombre\s+receptor\s*[:.]?\s*([a-zA-ZñÑáéíóúÁÉÍÓÚ\s\.]+)/i;
+
+                const nitMatch = pageText.match(nitRegex);
+                const nombreMatch = pageText.match(nombreRegex);
+
+                // Solo agregamos si encontramos AL MENOS el Nit o el Nombre
+                if (nitMatch || nombreMatch) {
+                    extractedData.push({
+                        "Nit Receptor": nitMatch ? nitMatch[1].trim() : "No encontrado",
+                        "Nombre Receptor": nombreMatch ? nombreMatch[1].trim() : "No encontrado",
+                        "Origen": `Página ${i}`
+                    });
+                }
+            }
+
+            if (extractedData.length === 0) {
+                statusDiv.textContent = "No se encontraron las palabras exactas 'Nit Receptor' o 'Nombre Receptor'.";
+                statusDiv.className = 'error';
+                debugArea.style.display = 'block';
+                previewText.textContent = fullTextDebug.substring(0, 2000); 
+            } else {
+                generarExcel(extractedData);
+                statusDiv.textContent = `¡Listo! Se generó el Excel con ${extractedData.length} registro(s).`;
+                statusDiv.className = 'success';
+                // Ocultamos debug si fue exitoso para que se vea limpio
+                debugArea.style.display = 'none'; 
+            }
+
+        } catch (error) {
+            console.error(error);
+            statusDiv.textContent = "Error técnico: " + error.message;
+            statusDiv.className = 'error';
+        } finally {
+            processBtn.disabled = false;
+        }
+    }
+
+    function generarExcel(data) {
+        const ws = XLSX.utils.json_to_sheet(data);
+        
+        // Ajustar ancho de columnas automáticamente para que se vea bien
+        const wscols = [
+            {wch: 20}, // Ancho columna NIT
+            {wch: 40}, // Ancho columna Nombre
+            {wch: 15}  // Ancho columna Pagina
+        ];
+        ws['!cols'] = wscols;
+
+        const wb = XLSX.utils.book_new();
+        XLSX.utils.book_append_sheet(wb, ws, "Receptores");
+        XLSX.writeFile(wb, "Datos_Receptores.xlsx");
+    }
+</script>
+
+</body>
+</html>
